@@ -3,3 +3,4 @@ node_modules/
 .claude/CLAUDE.local.md
 .env
 .drafts/
+.claude/settings.local.json
