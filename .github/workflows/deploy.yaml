@@ -1,0 +1,88 @@
+name: Deploy prod
+
+# Publishes the site to S3 behind CloudFront (resources owned by aws-infra).
+# Never add pull_request, pull_request_target or workflow_run triggers:
+# the publish job holds AWS publish credentials.
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  # No id-token here: npm install scripts and the build cannot mint a
+  # token for the publish role.
+  build:
+    name: Test and build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Use Node.js 22.x
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22.x
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: _site/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish to S3 and CloudFront
+    needs: build
+    runs-on: ubuntu-latest
+    # The publish role trusts only a job in Environment prod on main, and
+    # SITE_* and AWS_PUBLISH_ROLE_ARN live on this Environment.
+    environment: prod
+    # Not deploy-prod: the Linode deploy still uses that group, and a shared
+    # group would let one workflow drop the other's pending run.
+    concurrency:
+      group: publish-www
+      cancel-in-progress: false
+
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      # For bin/publish and cloudfront/viewer-request.js; no install or build runs here.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: _site/
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_PUBLISH_ROLE_ARN }}
+          aws-region: ap-southeast-6
+
+      - name: Publish
+        run: bin/publish
+        env:
+          SITE_BUCKET: ${{ vars.SITE_BUCKET }}
+          SITE_DISTRIBUTION_ID: ${{ vars.SITE_DISTRIBUTION_ID }}
+          SITE_VIEWER_REQUEST_FUNCTION: ${{ vars.SITE_VIEWER_REQUEST_FUNCTION }}
