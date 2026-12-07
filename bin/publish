@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Publish the built site to S3 behind CloudFront.
+# Mirrors `elastane deploy` v0.0.2 call for call; keep the two in step until CI switches to it.
+set -euo pipefail
+
+: "${SITE_BUCKET:?not set}"
+: "${SITE_DISTRIBUTION_ID:?not set}"
+: "${SITE_VIEWER_REQUEST_FUNCTION:?not set}"
+
+cd "$(dirname "$0")/.."
+
+if [ -z "$(ls -A _site 2>/dev/null)" ]; then
+  echo "_site/ is missing or empty: run npm run build first" >&2
+  exit 1
+fi
+
+F="$SITE_VIEWER_REQUEST_FUNCTION"
+
+echo "Syncing _site/ to s3://$SITE_BUCKET"
+aws s3 sync _site/ "s3://$SITE_BUCKET" --delete
+
+echo "Updating viewer-request function $F"
+DESCRIBED=$(aws cloudfront describe-function --name "$F" --stage DEVELOPMENT --output json)
+ETAG=$(jq -r '.ETag' <<<"$DESCRIBED")
+# The API needs the config with the code. Pass back exactly what is there,
+# so no setting changes: the publish role may change code only.
+CONFIG=$(jq -c '.FunctionSummary.FunctionConfig' <<<"$DESCRIBED")
+UPDATED=$(aws cloudfront update-function --name "$F" --if-match "$ETAG" \
+  --function-config "$CONFIG" \
+  --function-code fileb://cloudfront/viewer-request.js --output json)
+ETAG2=$(jq -r '.ETag' <<<"$UPDATED")
+aws cloudfront publish-function --name "$F" --if-match "$ETAG2" --output json >/dev/null
+
+echo "Invalidating /* on $SITE_DISTRIBUTION_ID"
+aws cloudfront create-invalidation --distribution-id "$SITE_DISTRIBUTION_ID" --paths '/*'
