@@ -53,10 +53,10 @@ jobs:
     # The publish role trusts only a job in Environment prod on main, and
     # SITE_* and AWS_PUBLISH_ROLE_ARN live on this Environment.
     environment: prod
-    # Not deploy-prod: the Linode deploy still uses that group, and a shared
-    # group would let one workflow drop the other's pending run.
+    # One publish at a time: two syncs at once could leave files from two
+    # builds in the bucket.
     concurrency:
-      group: publish-www
+      group: deploy-prod
       cancel-in-progress: false
 
     permissions:
